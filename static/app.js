@@ -55,6 +55,7 @@ function showTab(t) {
 }
 async function refresh() {
   const my = ++state.seq;
+  document.body.dataset.loading = "1";      // cleared only when the newest refresh has fully rendered
   try {
     if (state.pending.size) await Promise.allSettled([...state.pending]);
     const camps = await api(`/api/campaigns?${q()}`);
@@ -62,14 +63,13 @@ async function refresh() {
     state.camps = camps;
     fillCampaignSelects();
     const t = state.tab;
-    document.body.dataset.loading = "1";
     if (t === "overview") await renderOverview();
     if (t === "campaigns") await renderCampaigns();
     if (t === "diagnose") await renderDiagnose();
     if (t === "execution") await renderExecution();
     if (t === "data") await renderData();
-    if (my === state.seq) document.body.dataset.loading = "0";
   } catch (e) { toast("Error: " + e.message); console.error(e); }
+  finally { if (my === state.seq) document.body.dataset.loading = "0"; }
 }
 function fillCampaignSelects() {
   const opts = state.camps.campaigns.map(c => `<option value="${c.campaign_id}">${esc(c.campaign_name)}</option>`).join("");
@@ -243,7 +243,8 @@ async function renderData() {
   const [targets, meta, daily, dq] = await Promise.all([api("/api/targets"), api("/api/meta"), api(`/api/daily?campaign_id=${$("#dailyCampaign").value}`), api("/api/data-quality")]);
   if (my !== state.seq) return;
   state.meta = meta;
-  $("#targetsTable").innerHTML = `<thead><tr><th>Version</th><th>Effective</th><th class="n">People</th><th class="n">Registrations</th><th class="n">Visitors</th><th class="n">Budget</th></tr></thead><tbody>${targets.map(t => `<tr><td>${esc(t.target_version)}</td><td>${esc(t.effective_at)}</td><td class="n">${fmt(t.identified_external_people_goal)}</td><td class="n">${fmt(t.registration_goal)}</td><td class="n">${fmt(t.unique_external_visitors_goal)}</td><td class="n">${inr(t.marketing_budget_inr)}</td></tr>`).join("")}</tbody>`;
+  $("#targetsTable").innerHTML = `<thead><tr><th>Version</th><th>Effective</th><th class="n">People</th><th class="n">Registrations</th><th class="n">Visitors</th><th class="n">Budget</th><th></th></tr></thead><tbody>${targets.map(t => `<tr><td>${esc(t.target_version)}</td><td>${esc(t.effective_at)}</td><td class="n">${fmt(t.identified_external_people_goal)}</td><td class="n">${fmt(t.registration_goal)}</td><td class="n">${fmt(t.unique_external_visitors_goal)}</td><td class="n">${inr(t.marketing_budget_inr)}</td><td>${targets.length > 1 ? `<button class="btn ghost mini" data-tdelv="${esc(t.effective_at)}" title="Delete this target version">✕</button>` : ""}</td></tr>`).join("")}</tbody>`;
+  $$("[data-tdelv]").forEach(b => b.addEventListener("click", async () => { if (!confirm("Delete this target version?")) return; await track(api(`/api/targets/${encodeURIComponent(b.dataset.tdelv)}`, { method: "DELETE" })); toast("Target version deleted"); refresh(); }));
   $("#settings").innerHTML = meta.settings.map(s => `<div class="setting"><b>${esc(s.key)}</b><input data-setting="${esc(s.key)}" value="${esc(s.value)}"><span class="note">${esc(s.description)}</span></div>`).join("");
   $$("[data-setting]").forEach(i => i.addEventListener("change", async () => { await track(api(`/api/settings/${i.dataset.setting}`, { method: "PUT", body: { value: i.value } })); toast("Assumption saved — projections updated"); }));
   const R = meta.rules;

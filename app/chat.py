@@ -14,6 +14,7 @@ import ast
 import json
 import operator
 import os
+import time
 import uuid
 
 import requests
@@ -342,41 +343,99 @@ def _gemini_schema(s):
     return s
 
 
-GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-flash-latest"]
+GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest"]
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _gemini_working_model: str | None = None
+_gemini_discovered: list[str] | None = None
+_gemini_last_errors: list[str] = []
+
+
+def _gemini_discover(key: str) -> list[str]:
+    """Ask the API which models this key can use (flash/pro text models that support generateContent)."""
+    global _gemini_discovered
+    if _gemini_discovered is not None:
+        return _gemini_discovered
+    found = []
+    try:
+        r = requests.get(f"{GEMINI_BASE}/models", params={"key": key, "pageSize": 200}, timeout=20)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                name = m.get("name", "").split("/")[-1]
+                if "generateContent" not in m.get("supportedGenerationMethods", []):
+                    continue
+                if not name.startswith("gemini") or any(x in name for x in ("image", "tts", "audio", "embedding", "live", "vision", "robotics", "computer")):
+                    continue
+                found.append(name)
+    except requests.RequestException:
+        pass
+    # prefer flash (fast, generous free quota), newest first; then pro
+    def rank(n):
+        return (0 if "flash" in n and "lite" not in n else 1 if "lite" in n else 2, "preview" in n or "exp" in n, [-ord(c) for c in n])
+    _gemini_discovered = sorted(found, key=rank)[:8]
+    return _gemini_discovered
+
+
+def gemini_status() -> dict:
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        return {"configured": False}
+    return {"configured": True, "configured_model": os.environ.get("GEMINI_MODEL", GEMINI_MODEL),
+            "working_model": _gemini_working_model, "available_models": _gemini_discover(key), "recent_errors": _gemini_last_errors[-5:]}
+
+
+def _gemini_post(model: str, key: str, body: dict):
+    return requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", params={"key": key}, json=body, timeout=120)
 
 
 def _chat_gemini(messages, ctx, run) -> str:
-    """Gemini function-calling loop. If the configured model has been retired (404), it falls back
-    automatically to the next model in GEMINI_FALLBACK_MODELS and remembers the one that works."""
+    """Gemini function-calling loop with resilience:
+    * transient overload (500/503) -> one retry after a short pause, then the next model;
+    * retired/unknown model (404) or per-model quota (429) -> the next model;
+    * candidate models = last working one, GEMINI_MODEL, known fallbacks, then models discovered from the API key.
+    The model that works is remembered for later requests."""
     global _gemini_working_model
     key = os.environ["GEMINI_API_KEY"]
     candidates = [m for m in dict.fromkeys([_gemini_working_model, os.environ.get("GEMINI_MODEL", GEMINI_MODEL), *GEMINI_FALLBACK_MODELS]) if m]
+    discovered = False
     decls = [{"name": t["name"], "description": t["description"], "parameters": _gemini_schema(t["input_schema"])} for t in TOOLS]
     contents = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]} for m in messages]
     system = {"parts": [{"text": SYSTEM_PROMPT + "\n\n" + _context_block(ctx)}]}
-    text_out = ""
-    model_idx = 0
-    for _ in range(MAX_STEPS + len(candidates)):
+    text_out, model_idx, steps, errors = "", 0, 0, []
+    while steps < MAX_STEPS:
+        if model_idx >= len(candidates) and not discovered:
+            discovered = True
+            candidates += [m for m in _gemini_discover(key) if m not in candidates]
+        if model_idx >= len(candidates):
+            _gemini_last_errors.extend(errors)
+            if any(e.startswith("429") for e in errors):
+                return "⚠️ The Gemini free-tier quota is used up for now on every available model. Please wait a minute (or until tomorrow for the daily quota) and retry."
+            return "⚠️ Gemini is overloaded or unavailable right now (tried: " + ", ".join(candidates) + "). Please retry in a minute."
         model = candidates[model_idx]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         body = {"systemInstruction": system, "contents": contents, "tools": [{"functionDeclarations": decls}]}
         try:
-            r = requests.post(url, params={"key": key}, json=body, timeout=120)
+            r = _gemini_post(model, key, body)
+            if r.status_code in (500, 503):
+                time.sleep(2)
+                r = _gemini_post(model, key, body)
         except requests.RequestException:
-            return "⚠️ Could not reach the Gemini API (network error)."
-        if r.status_code == 404 and model_idx + 1 < len(candidates):
-            model_idx += 1          # model retired or unknown: try the next one
+            errors.append(f"network {model}")
+            model_idx += 1
             continue
-        if r.status_code == 429:
-            return "⚠️ The Gemini free tier is rate-limiting requests right now. Please wait a minute and retry."
+        if r.status_code in (404, 429, 500, 503):
+            errors.append(f"{r.status_code} {model}")
+            if _gemini_working_model == model:
+                _gemini_working_model = None
+            model_idx += 1
+            continue
         if r.status_code != 200:
+            _gemini_last_errors.append(f"{r.status_code} {model}: {r.text[:200]}")
             return f"⚠️ Gemini API error {r.status_code} (model {model}): {r.text[:300]}"
         _gemini_working_model = model
+        steps += 1
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:
-            return "⚠️ Gemini returned no answer."
+            return "⚠️ Gemini returned no answer (it may have been blocked by a safety filter). Try rephrasing."
         parts = cands[0].get("content", {}).get("parts", []) or []
         calls = [p for p in parts if "functionCall" in p]
         text_out = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought"))

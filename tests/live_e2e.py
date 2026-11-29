@@ -117,8 +117,12 @@ def c3():
     S.post(BASE + "/api/targets", json={"effective_at": "2025-04-01T09:00:00", "identified_external_people_goal": 4000, "registration_goal": 3500,
                                          "unique_external_visitors_goal": 2500, "marketing_budget_inr": 350000, "target_version": "E2E stretch"}).raise_for_status()
     eq(get("/api/kpis?asof=2025-03-31")[0]["targets"]["registration_goal"], 3200, "before effective date")
-    eq(get("/api/kpis?asof=2025-04-02")[0]["targets"]["registration_goal"], 3500, "after effective date")
-    return "new target applies only from its effective date (removed by final reset)"
+    try:
+        eq(get("/api/kpis?asof=2025-04-02")[0]["targets"]["registration_goal"], 3500, "after effective date")
+    finally:
+        S.delete(BASE + "/api/targets/2025-04-01T09:00:00").raise_for_status()
+    eq(get("/api/kpis?asof=2025-04-02")[0]["targets"]["registration_goal"], 3200, "after deleting the version")
+    return "new target applies only from its effective date; deleted again"
 def c4():
     p0 = get("/api/projection?asof=2025-03-15")[0]["projected_unique_visitors"]
     S.put(BASE + "/api/settings/assumed_show_rate", json={"value": "0.85"}).raise_for_status()

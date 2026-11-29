@@ -239,3 +239,24 @@ The Postgres path was also exercised end to end against a local PostgreSQL 16.
 * **Person-level records** (people, registrations, check-ins) are read-only in the UI. They can be replaced by importing a workbook. Daily marketing, campaigns, targets, assumptions and tasks are fully editable.
 * **No authentication:** anyone with the link can edit, which suits a demo. `ADMIN_TOKEN` protects only the destructive Reset and Import.
 * **Timestamps** are treated as IST wall-clock times, as the dataset specifies. The "date" in the app is the snapshot date, not today's date.
+
+## 11. Troubleshooting (hosted)
+
+| Symptom | Check / fix |
+|---|---|
+| Chatbot says Gemini is overloaded or the quota is used up | Open `/api/ai-status`. It shows the model currently answering, every model your key can use, and recent errors. The app retries once and then falls back across models automatically, so wait a minute and ask again. |
+| First page load takes 30–50 s | Render's free plan sleeps after ~15 minutes idle. Open the link a minute before a demo. A free uptime pinger hitting `/api/health` every 10 minutes keeps it awake. |
+| Edits disappear after a restart | `/api/health` must show `"db":"postgresql"`. If it shows `sqlite`, `DATABASE_URL` isn't set. |
+| A test or demo left extra data behind | Use **Reset to original data** on the Data & Assumptions tab. A target version can also be deleted with its ✕ button. |
+
+To test a deployment end to end:
+
+```bash
+python tests/live_e2e.py https://<app>.onrender.com --chat
+```
+
+```bash
+node tests/ui_e2e.js https://<app>.onrender.com
+```
+
+See `TEST_CASES.md` for every case and its expected result.

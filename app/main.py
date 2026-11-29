@@ -9,6 +9,7 @@ from typing import Optional
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, UploadFile, File, Header
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -48,6 +49,12 @@ def meta():
             "db": db.engine().dialect.name,
             "settings": db.fetch_all("SELECT key, value, description FROM settings ORDER BY key"),
             "rules": A.RULES, "reset_protected": bool(ADMIN_TOKEN)}
+
+
+@app.get("/api/ai-status")
+def ai_status():
+    """Which AI provider/model is in use (no secrets returned)."""
+    return {"provider": C.provider(), "gemini": C.gemini_status()}
 
 
 @app.get("/api/kpis")
@@ -244,6 +251,18 @@ def add_target(t: TargetIn):
     return {"ok": True}
 
 
+@app.delete("/api/targets/{effective_at}")
+def delete_target(effective_at: str):
+    rows = db.fetch_all("SELECT effective_at FROM targets")
+    if len(rows) <= 1:
+        raise HTTPException(400, "At least one target version must remain.")
+    ts = pd.Timestamp(effective_at).strftime("%Y-%m-%dT%H:%M:%S")
+    if not any(str(r["effective_at"])[:19] == ts for r in rows):
+        raise HTTPException(404, "target version not found")
+    db.execute("DELETE FROM targets WHERE effective_at=:e", {"e": ts}, "user", ("delete", "targets", ts))
+    return {"ok": True}
+
+
 class SettingIn(BaseModel):
     value: str
 
@@ -350,10 +369,16 @@ SHEETS = {"Event": "event", "Targets": "targets", "Campaigns": "campaigns", "Dai
 
 @app.post("/api/import")
 async def import_xlsx(file: UploadFile = File(...), x_admin_token: Optional[str] = Header(None)):
-    """Replace working data with an uploaded workbook in the original RISA format (same sheet names)."""
+    """Replace working data with an uploaded workbook in the original RISA format (same sheet names).
+    The heavy parse + write runs in a worker thread so the server keeps answering (including the
+    host's health checks) while it works; otherwise a slow free-tier CPU gets the app restarted mid-import."""
     _admin(x_admin_token)
-    import gc
     raw = await file.read()
+    return await run_in_threadpool(_import_workbook, raw, file.filename or "workbook.xlsx")
+
+
+def _import_workbook(raw: bytes, filename: str) -> dict:
+    import gc
     try:
         x = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
     except Exception:
@@ -361,21 +386,22 @@ async def import_xlsx(file: UploadFile = File(...), x_admin_token: Optional[str]
     missing = [s for s in SHEETS if s not in x.sheet_names]
     if missing:
         raise HTTPException(400, f"Missing sheets: {missing}")
-    # free cached analytics before the memory-heavy parse (small hosting instances)
+    frames = {}
+    for s, t in SHEETS.items():   # parse everything first: a bad sheet must not leave a half-written database
+        d = x.parse(s)
+        for col in d.columns:
+            if str(d[col].dtype).startswith("datetime"):
+                d[col] = d[col].dt.strftime("%Y-%m-%dT%H:%M:%S")
+        frames[t] = d
+    del x, raw
     A._cache.update({"version": None, "data": None}); A._memo.clear(); gc.collect()
     with db._lock:
         with db.engine().begin() as conn:
-            for s, t in SHEETS.items():
-                d = x.parse(s)
-                for col in d.columns:
-                    if str(d[col].dtype).startswith("datetime"):
-                        d[col] = d[col].dt.strftime("%Y-%m-%dT%H:%M:%S")
+            for t, d in frames.items():
                 db.write_table(d, t, conn)
-                del d
-                gc.collect()
-            db.log(conn, "user", "import", "dataset", f"Imported workbook {file.filename}")
+            db.log(conn, "user", "import", "dataset", f"Imported workbook {filename}")
             db.bump_version(conn)
-    del x, raw
+    del frames
     gc.collect()
     db.init_db(force_reset=False)
     return {"ok": True, "data_version": db.data_version()}

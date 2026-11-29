@@ -200,3 +200,30 @@ def test_gemini_fallback_and_tool_loop(monkeypatch):
     assert r["provider"] == "gemini" and r["reply"] == "2,050 visitors"
     assert [t["tool"] for t in r["trace"]] == ["get_kpis"]
     assert "gemini-2.5-flash" in calls[0] and "gemini-3.8-flash" in calls[1]
+
+
+def test_gemini_overload_falls_back(monkeypatch):
+    """503 on the preferred models -> retried once, then the next model answers."""
+    import requests as rq
+    seen = []
+
+    class R:
+        def __init__(self, code, body): self.status_code, self._b, self.text = code, body, str(body)
+        def json(self): return self._b
+
+    def fake_post(url, params=None, json=None, timeout=None):
+        seen.append(url.split("/models/")[1].split(":")[0])
+        if "gemini-3.8-flash" in url or "/gemini-flash-latest:" in url:
+            return R(503, {"error": {"status": "UNAVAILABLE"}})
+        return R(200, {"candidates": [{"content": {"parts": [{"text": "ok from " + seen[-1]}]}}]})
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(C, "_gemini_working_model", None)
+    monkeypatch.setattr(C.time, "sleep", lambda s: None)
+    monkeypatch.setattr(rq, "post", fake_post)
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]}).json()
+    assert r["reply"] == "ok from gemini-flash-lite-latest"
+    assert seen == ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-latest", "gemini-flash-lite-latest"]
+    assert C._gemini_working_model == "gemini-flash-lite-latest"

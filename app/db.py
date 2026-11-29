@@ -129,11 +129,21 @@ def read_source_csv(name: str) -> pd.DataFrame:
 
 
 def write_table(df: pd.DataFrame, name: str, conn) -> None:
-    """Bulk insert in batches (one INSERT per chunk instead of per row): much faster on a remote Postgres."""
-    if conn.dialect.name == "sqlite":  # local executemany is already fast
+    """Replace a table with df.
+    SQLite: pandas executemany (fast locally).
+    Postgres: create the empty table with pandas, then stream rows with COPY. COPY needs far less CPU
+    than building multi-row INSERT statements, which matters on small free-tier instances."""
+    if conn.dialect.name == "sqlite":
         df.to_sql(name, conn, if_exists="replace", index=False)
         return
-    df.to_sql(name, conn, if_exists="replace", index=False, method="multi", chunksize=max(1, 30000 // max(1, len(df.columns))))
+    df.head(0).to_sql(name, conn, if_exists="replace", index=False)
+    cols = ", ".join('"' + c.replace('"', '""') + '"' for c in df.columns)
+    clean = df.astype(object).where(pd.notna(df), None)
+    raw = conn.connection.dbapi_connection
+    with raw.cursor() as cur:
+        with cur.copy(f'COPY "{name}" ({cols}) FROM STDIN') as cp:
+            for row in clean.itertuples(index=False, name=None):
+                cp.write_row([v.item() if hasattr(v, "item") else v for v in row])
 
 
 def load_source_tables(conn) -> None:

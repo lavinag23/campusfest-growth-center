@@ -44,7 +44,7 @@ The offline unit suite (`python -m pytest -q`, 15 tests) covers the same logic a
 |---|---|---|
 | C1 | Raise a spend cell by ₹10,000 | Total spend +₹10,000 everywhere; revert restores it |
 | C2 | Add a daily record (₹5,000), then delete it | Spend +₹5,000, then back to the original |
-| C3 | Add a target version effective 1 Apr | 31 Mar shows the old goal; 2 Apr shows the new one |
+| C3 | Add a target version effective 1 Apr, then delete it | 31 Mar shows the old goal; 2 Apr shows the new one; after deleting, 3,200 again |
 | C4 | Assumed show rate 0.70 → 0.85 | Projected visitors rise |
 | C5 | Pause Student Referrals | It disappears from the budget allocator |
 | C6 | Create → move → export → delete a task | Every step is saved and appears in the activity log |
