@@ -352,14 +352,17 @@ SHEETS = {"Event": "event", "Targets": "targets", "Campaigns": "campaigns", "Dai
 async def import_xlsx(file: UploadFile = File(...), x_admin_token: Optional[str] = Header(None)):
     """Replace working data with an uploaded workbook in the original RISA format (same sheet names)."""
     _admin(x_admin_token)
+    import gc
     raw = await file.read()
     try:
-        x = pd.ExcelFile(io.BytesIO(raw))
+        x = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
     except Exception:
         raise HTTPException(400, "Could not read workbook (.xlsx expected).")
     missing = [s for s in SHEETS if s not in x.sheet_names]
     if missing:
         raise HTTPException(400, f"Missing sheets: {missing}")
+    # free cached analytics before the memory-heavy parse (small hosting instances)
+    A._cache.update({"version": None, "data": None}); A._memo.clear(); gc.collect()
     with db._lock:
         with db.engine().begin() as conn:
             for s, t in SHEETS.items():
@@ -367,9 +370,13 @@ async def import_xlsx(file: UploadFile = File(...), x_admin_token: Optional[str]
                 for col in d.columns:
                     if str(d[col].dtype).startswith("datetime"):
                         d[col] = d[col].dt.strftime("%Y-%m-%dT%H:%M:%S")
-                d.to_sql(t, conn, if_exists="replace", index=False)
+                db.write_table(d, t, conn)
+                del d
+                gc.collect()
             db.log(conn, "user", "import", "dataset", f"Imported workbook {file.filename}")
             db.bump_version(conn)
+    del x, raw
+    gc.collect()
     db.init_db(force_reset=False)
     return {"ok": True, "data_version": db.data_version()}
 

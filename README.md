@@ -8,7 +8,7 @@
 | 3-slide strategy (PDF) | `CampusFest_Growth_Strategy.pdf`. Source is `strategy/slides.html`; rebuild with `node strategy/build_slides.js "Your Name"` |
 | Working product: dashboard, campaign and task manager, embedded AI copilot | `app/` (FastAPI backend) and `static/` (UI). Run locally or deploy (see §8) |
 | Quantitative model behind slide 1 | `strategy/model.py` (run `python strategy/model.py`) |
-| Tests | `tests/test_app.py` (14 tests, `python -m pytest -q`) |
+| Tests | `tests/test_app.py` (15 tests, `python -m pytest -q`) |
 | Original dataset (kept unchanged for chatbot testing) | `data/source/Attendee Dataset.xlsx` plus one CSV per sheet |
 
 ---
@@ -193,7 +193,7 @@ A `Dockerfile` is included for Railway, Fly.io or Hugging Face Spaces.
 | Variable | Purpose |
 |---|---|
 | `ANTHROPIC_API_KEY` | Enables the copilot with Claude (default model `claude-opus-5-5`, override with `CLAUDE_MODEL`; effort `medium`, override with `CLAUDE_EFFORT`). Server-side refusal fallback is enabled. |
-| `GEMINI_API_KEY` | Alternative provider, used if no Anthropic key is set (`GEMINI_MODEL`, default `gemini-2.5-flash`). `AI_PROVIDER=gemini` forces it. |
+| `GEMINI_API_KEY` | Alternative provider, used if no Anthropic key is set (`GEMINI_MODEL`, default `gemini-3.8-flash`). `AI_PROVIDER=gemini` forces it. |
 | `DATABASE_URL` | Postgres for durable hosted storage. If unset, SQLite. |
 | `ADMIN_TOKEN` | If set, Reset and Import need the header `X-Admin-Token`. The UI prompts for it once. |
 
@@ -203,7 +203,7 @@ A `Dockerfile` is included for Railway, Fly.io or Hugging Face Spaces.
 python -m pytest -q
 ```
 
-The 14 tests cover:
+The 15 tests cover:
 
 * reconciliation against sourced totals
 * no point-in-time leakage

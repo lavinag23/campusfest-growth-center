@@ -22,7 +22,7 @@ from . import analytics as A
 from . import db
 
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 MAX_STEPS = 10
 
 
@@ -342,35 +342,55 @@ def _gemini_schema(s):
     return s
 
 
+GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-flash-latest"]
+_gemini_working_model: str | None = None
+
+
 def _chat_gemini(messages, ctx, run) -> str:
+    """Gemini function-calling loop. If the configured model has been retired (404), it falls back
+    automatically to the next model in GEMINI_FALLBACK_MODELS and remembers the one that works."""
+    global _gemini_working_model
     key = os.environ["GEMINI_API_KEY"]
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    candidates = [m for m in dict.fromkeys([_gemini_working_model, os.environ.get("GEMINI_MODEL", GEMINI_MODEL), *GEMINI_FALLBACK_MODELS]) if m]
     decls = [{"name": t["name"], "description": t["description"], "parameters": _gemini_schema(t["input_schema"])} for t in TOOLS]
     contents = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]} for m in messages]
+    system = {"parts": [{"text": SYSTEM_PROMPT + "\n\n" + _context_block(ctx)}]}
     text_out = ""
-    for _ in range(MAX_STEPS):
-        body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT + "\n\n" + _context_block(ctx)}]},
-                "contents": contents, "tools": [{"functionDeclarations": decls}],
-                "generationConfig": {"temperature": 0.2}}
+    model_idx = 0
+    for _ in range(MAX_STEPS + len(candidates)):
+        model = candidates[model_idx]
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = {"systemInstruction": system, "contents": contents, "tools": [{"functionDeclarations": decls}]}
         try:
             r = requests.post(url, params={"key": key}, json=body, timeout=120)
         except requests.RequestException:
             return "⚠️ Could not reach the Gemini API (network error)."
+        if r.status_code == 404 and model_idx + 1 < len(candidates):
+            model_idx += 1          # model retired or unknown: try the next one
+            continue
+        if r.status_code == 429:
+            return "⚠️ The Gemini free tier is rate-limiting requests right now. Please wait a minute and retry."
         if r.status_code != 200:
-            return f"⚠️ Gemini API error {r.status_code}: {r.text[:300]}"
+            return f"⚠️ Gemini API error {r.status_code} (model {model}): {r.text[:300]}"
+        _gemini_working_model = model
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:
             return "⚠️ Gemini returned no answer."
         parts = cands[0].get("content", {}).get("parts", []) or []
-        calls = [p["functionCall"] for p in parts if "functionCall" in p]
-        text_out = "".join(p.get("text", "") for p in parts if "text" in p)
+        calls = [p for p in parts if "functionCall" in p]
+        text_out = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought"))
         if not calls:
             return text_out or "(no answer)"
-        contents.append({"role": "model", "parts": parts})
+        contents.append({"role": "model", "parts": parts})   # kept verbatim (includes thought signatures)
         resp_parts = []
-        for c in calls:
+        for p in calls:
+            c = p["functionCall"]
             out = run(c["name"], c.get("args") or {})
-            resp_parts.append({"functionResponse": {"name": c["name"], "response": {"result": json.loads(_json(out)) if len(_json(out)) < 60000 else _json(out)}}})
+            payload = _json(out)
+            fr = {"name": c["name"], "response": {"result": json.loads(payload) if len(payload) < 60000 else payload}}
+            if c.get("id"):
+                fr["id"] = c["id"]
+            resp_parts.append({"functionResponse": fr})
         contents.append({"role": "user", "parts": resp_parts})
     return text_out or "I hit my analysis step limit. Please narrow the question."

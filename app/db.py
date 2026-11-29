@@ -128,11 +128,22 @@ def read_source_csv(name: str) -> pd.DataFrame:
     return pd.read_csv(SOURCE_DIR / f"{name}.csv")
 
 
+def write_table(df: pd.DataFrame, name: str, conn) -> None:
+    """Bulk insert in batches (one INSERT per chunk instead of per row): much faster on a remote Postgres."""
+    if conn.dialect.name == "sqlite":  # local executemany is already fast
+        df.to_sql(name, conn, if_exists="replace", index=False)
+        return
+    df.to_sql(name, conn, if_exists="replace", index=False, method="multi", chunksize=max(1, 30000 // max(1, len(df.columns))))
+
+
 def load_source_tables(conn) -> None:
     """(Re)load the original dataset into working tables."""
+    import gc
     for name in SOURCE_TABLES:
         df = read_source_csv(name)
-        df.to_sql(name, conn, if_exists="replace", index=False)
+        write_table(df, name, conn)
+        del df
+        gc.collect()
 
 
 SEED_TASKS = [

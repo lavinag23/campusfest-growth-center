@@ -40,6 +40,34 @@ RULES = {
 
 # --------------------------------------------------------------------------- loading
 
+import copy
+import functools
+
+_memo: dict = {}
+_memo_lock = threading.Lock()
+
+
+def memo(fn):
+    """Cache results per data version: any write bumps the version and invalidates everything."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        v = db.data_version()
+        key = (fn.__name__, v, args, tuple(sorted(kwargs.items())))
+        with _memo_lock:
+            if key in _memo:
+                return copy.deepcopy(_memo[key])
+        out = fn(*args, **kwargs)
+        with _memo_lock:
+            if len(_memo) > 500 or any(k[1] != v for k in list(_memo)[:1]):
+                for k in [k for k in _memo if k[1] != v]:
+                    _memo.pop(k, None)
+                if len(_memo) > 500:
+                    _memo.clear()
+            _memo[key] = out
+        return copy.deepcopy(out)
+    return wrapper
+
+
 def _load() -> dict:
     v = db.data_version()
     with _cache_lock:
@@ -165,6 +193,7 @@ def _r(x, n=4):
 
 # --------------------------------------------------------------------------- KPIs
 
+@memo
 def kpis(asof: str | None = None) -> dict:
     s = _snapshot(asof)
     regs, vis, daily = s["regs"], s["visitors"], s["daily"]
@@ -219,6 +248,7 @@ def kpis(asof: str | None = None) -> dict:
 
 # --------------------------------------------------------------------------- campaigns
 
+@memo
 def _campaign_frame(asof: str | None) -> tuple[pd.DataFrame, dict]:
     d = _load()
     s = _snapshot(asof)
@@ -333,6 +363,7 @@ def recommend(row: dict, port: dict) -> dict:
     return {"verdict": v, "reasons": reasons, "cost_ratio_vs_portfolio": _r(ratio, 3)}
 
 
+@memo
 def campaigns(asof: str | None = None) -> dict:
     df, port = _campaign_frame(asof)
     out = []
@@ -347,6 +378,7 @@ def campaigns(asof: str | None = None) -> dict:
 
 # --------------------------------------------------------------------------- funnel
 
+@memo
 def funnel(asof: str | None = None, campaign_id: str | None = None) -> dict:
     s = _snapshot(asof)
     daily, people, regs, vis = s["daily"], s["people_ext"], s["regs"], s["visitors"]
@@ -380,6 +412,7 @@ def funnel(asof: str | None = None, campaign_id: str | None = None) -> dict:
 
 # --------------------------------------------------------------------------- time series
 
+@memo
 def timeseries(asof: str | None = None, campaign_id: str | None = None) -> dict:
     d = _load()
     s = _snapshot(asof)
@@ -432,6 +465,7 @@ def timeseries(asof: str | None = None, campaign_id: str | None = None) -> dict:
 
 # --------------------------------------------------------------------------- projections
 
+@memo
 def projection(asof: str | None = None, lookback_days: int = 14) -> dict:
     d = _load()
     s = _snapshot(asof)
@@ -494,6 +528,7 @@ def projection(asof: str | None = None, lookback_days: int = 14) -> dict:
 
 # --------------------------------------------------------------------------- diagnosis
 
+@memo
 def bottlenecks(asof: str | None = None) -> dict:
     df, port = _campaign_frame(asof)
     findings = []
@@ -581,6 +616,7 @@ def allocate_budget(amount_inr: float, asof: str | None = None, exclude_verdicts
             "assumption": f"Diminishing returns: marginal cost rises by {saturation:.0%} for every 100% increase on current spend. Campaigns with verdict {list(exclude_verdicts)} or status stopped/paused excluded. Estimate, not a sourced fact."}
 
 
+@memo
 def data_quality() -> dict:
     d = _load()
     raw = {n: db.read_table(n) for n in ("daily_marketing", "registration_history", "checkins")}

@@ -169,3 +169,34 @@ def test_import_original_workbook():
         r = client.post("/api/import", files={"file": ("a.xlsx", f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
     assert r.status_code == 200
     assert A.kpis()["verified_unique_external_visitors"] == 2050
+
+
+def test_gemini_fallback_and_tool_loop(monkeypatch):
+    """Retired model (404) -> falls back; then a function call -> tool runs -> final text."""
+    import requests as rq
+    calls = []
+
+    class R:
+        def __init__(self, code, body): self.status_code, self._b, self.text = code, body, str(body)
+        def json(self): return self._b
+
+    def fake_post(url, params=None, json=None, timeout=None):
+        calls.append(url)
+        if "gemini-2.5-flash" in url:
+            return R(404, {"error": {"message": "no longer available"}})
+        if len(json["contents"]) == 1:
+            return R(200, {"candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": "get_kpis", "args": {}}, "thoughtSignature": "abc"}]}}]})
+        assert json["contents"][1]["parts"][0]["thoughtSignature"] == "abc"      # signature echoed back
+        assert json["contents"][2]["parts"][0]["functionResponse"]["name"] == "get_kpis"
+        return R(200, {"candidates": [{"content": {"parts": [{"text": "thinking", "thought": True}, {"text": "2,050 visitors"}]}}]})
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setattr(C, "_gemini_working_model", None)
+    monkeypatch.setattr(rq, "post", fake_post)
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "visitors?"}], "as_of": "2025-04-20"}).json()
+    assert r["provider"] == "gemini" and r["reply"] == "2,050 visitors"
+    assert [t["tool"] for t in r["trace"]] == ["get_kpis"]
+    assert "gemini-2.5-flash" in calls[0] and "gemini-3.8-flash" in calls[1]

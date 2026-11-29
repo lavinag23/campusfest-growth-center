@@ -10,7 +10,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
-      - key: ANTHROPIC_API_KEY   # or set GEMINI_API_KEY instead (free tier)
+      - key: GEMINI_API_KEY      # free key from Google AI Studio (or add ANTHROPIC_API_KEY in the dashboard instead)
         sync: false
       - key: DATABASE_URL        # free Postgres from Neon or Supabase, for durable data
         sync: false

@@ -1,7 +1,9 @@
 /* CampusFest Growth Center front-end (vanilla JS). */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const state = { asof: null, meta: null, camps: null, charts: {}, chat: [], tab: "overview" };
+const state = { asof: null, meta: null, camps: null, charts: {}, chat: [], tab: "overview", seq: 0, pending: new Set() };
+// track in-flight saves so a refresh never reads data from before a save landed
+function track(promise) { state.pending.add(promise); promise.finally(() => state.pending.delete(promise)); return promise; }
 
 const fmt = (n, d = 0) => (n === null || n === undefined || Number.isNaN(n)) ? "—" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d });
 const inr = (n) => (n === null || n === undefined) ? "—" : "₹" + fmt(n);
@@ -52,15 +54,21 @@ function showTab(t) {
   refresh();
 }
 async function refresh() {
+  const my = ++state.seq;
   try {
-    state.camps = await api(`/api/campaigns?${q()}`);
+    if (state.pending.size) await Promise.allSettled([...state.pending]);
+    const camps = await api(`/api/campaigns?${q()}`);
+    if (my !== state.seq) return;          // a newer refresh started: drop this stale one
+    state.camps = camps;
     fillCampaignSelects();
     const t = state.tab;
+    document.body.dataset.loading = "1";
     if (t === "overview") await renderOverview();
     if (t === "campaigns") await renderCampaigns();
     if (t === "diagnose") await renderDiagnose();
     if (t === "execution") await renderExecution();
     if (t === "data") await renderData();
+    if (my === state.seq) document.body.dataset.loading = "0";
   } catch (e) { toast("Error: " + e.message); console.error(e); }
 }
 function fillCampaignSelects() {
@@ -72,7 +80,9 @@ function fillCampaignSelects() {
 
 /* ---------------------------------------------------------------- overview */
 async function renderOverview() {
+  const my = state.seq;
   const [k, ts, pr] = await Promise.all([api(`/api/kpis?${q()}`), api(`/api/timeseries?${q()}`), api(`/api/projection?${q()}`)]);
+  if (my !== state.seq) return;
   const t = k.targets || {}; const pv = k.progress_vs_target || {};
   const bar = (p) => { const c = p >= 1 ? "good" : p >= .8 ? "warn" : "bad"; return `<div class="bar ${c}"><i style="width:${Math.min(100, (p || 0) * 100)}%"></i></div>`; };
   $("#kpis").innerHTML = [
@@ -132,8 +142,8 @@ async function renderCampaigns() {
   const body = c.campaigns.map(r => `<tr class="clickable" data-cid="${r.campaign_id}">${cols.map(([, f, n]) => `<td class="${n ? "n" : ""}">${f(r)}</td>`).join("")}</tr>`).join("");
   const foot = `<tr><td><b>Portfolio</b></td><td></td><td></td><td class="n"><b>${inr(p.spend_inr)}</b></td><td></td><td></td><td class="n"><b>${fmt(p.registrations)}</b></td><td class="n">${pct(p.lead_to_registration)}</td><td class="n">${pct(p.cancel_rate)}</td><td class="n">${pct(p.opt_out_rate)}</td><td class="n">${fmt(p.verified_visitors_attributed)}</td><td class="n">${pct(p.show_up_rate)}</td><td class="n">${inr(p.cost_per_registration_inr)}</td><td class="n">${inr(p.cost_per_expected_attendee_inr)}</td><td></td></tr>`;
   $("#campTable").innerHTML = `<thead><tr>${cols.map(([h, , n]) => `<th class="${n ? "n" : ""}">${h}</th>`).join("")}</tr></thead><tbody>${body}${foot}</tbody>`;
-  $$("[data-cstatus]").forEach(s => s.addEventListener("change", async (e) => { e.stopPropagation(); await api(`/api/campaigns/${s.dataset.cstatus}`, { method: "PATCH", body: { status: s.value } }); toast("Status saved"); refresh(); }));
-  $$("[data-cbudget]").forEach(s => s.addEventListener("change", async () => { await api(`/api/campaigns/${s.dataset.cbudget}`, { method: "PATCH", body: { planned_budget_inr: s.value === "" ? null : parseInt(s.value) } }); toast("Planned budget saved"); }));
+  $$("[data-cstatus]").forEach(s => s.addEventListener("change", async (e) => { e.stopPropagation(); await track(api(`/api/campaigns/${s.dataset.cstatus}`, { method: "PATCH", body: { status: s.value } })); toast("Status saved"); refresh(); }));
+  $$("[data-cbudget]").forEach(s => s.addEventListener("change", async () => { await track(api(`/api/campaigns/${s.dataset.cbudget}`, { method: "PATCH", body: { planned_budget_inr: s.value === "" ? null : parseInt(s.value) } })); toast("Planned budget saved"); }));
   $$("#campTable select, #campTable input").forEach(el => el.addEventListener("click", e => e.stopPropagation()));
   $$("#campTable tr.clickable").forEach(tr => tr.addEventListener("click", () => campaignDetail(tr.dataset.cid)));
   const names = c.campaigns.map(r => r.campaign_name);
@@ -161,7 +171,9 @@ async function campaignDetail(cid) {
 
 /* ---------------------------------------------------------------- diagnose */
 async function renderDiagnose() {
+  const my = state.seq;
   const b = await api(`/api/bottlenecks?${q()}`);
+  if (my !== state.seq) return;
   $("#overallFindings").innerHTML = b.overall.map(x => `<li>${esc(x)}</li>`).join("");
   $("#findings").innerHTML = b.findings.length ? b.findings.map(f => `<div class="finding ${f.weakest_stage === "momentum" ? "mom" : ""}"><b>${esc(f.campaign_name)}</b> — ${esc(f.weakest_stage)}<br>${esc(f.evidence)}</div>`).join("") : `<p class="note">No stage is more than 10% below portfolio average.</p>`;
   const lanes = { "scale": [], "keep": [], "fix": [], "stop / cut": [] };
@@ -185,14 +197,16 @@ $("#allocBtn").addEventListener("click", runAlloc);
 
 /* ---------------------------------------------------------------- execution */
 async function renderExecution() {
+  const my = state.seq;
   const [tasks, act] = await Promise.all([api("/api/tasks"), api("/api/activity?limit=80")]);
+  if (my !== state.seq) return;
   const owners = [...new Set([...tasks.map(t => t.owner_name).filter(Boolean), ...state.camps.campaigns.map(c => c.owner_name)])].sort();
   const fo = $("#taskFilterOwner"); const ov = fo.value; fo.innerHTML = `<option value="">All owners</option>` + owners.map(o => `<option>${esc(o)}</option>`).join(""); fo.value = ov;
   const fc = $("#taskFilterCampaign").value;
   const vis = tasks.filter(t => (!fo.value || t.owner_name === fo.value) && (!fc || t.campaign_id === fc));
   const lanes = [["todo", "To do"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["done", "Done"]];
   $("#kanban").innerHTML = lanes.map(([k, l]) => `<div class="lane"><h4>${l} <span class="note">${vis.filter(t => t.status === k).length}</span></h4>${vis.filter(t => t.status === k).map(taskCard).join("") || '<div class="note">—</div>'}</div>`).join("");
-  $$("[data-tstatus]").forEach(s => s.addEventListener("change", async () => { await api(`/api/tasks/${s.dataset.tstatus}`, { method: "PATCH", body: { status: s.value } }); toast("Task updated"); renderExecution(); }));
+  $$("[data-tstatus]").forEach(s => s.addEventListener("change", async () => { await track(api(`/api/tasks/${s.dataset.tstatus}`, { method: "PATCH", body: { status: s.value } })); toast("Task updated"); renderExecution(); }));
   $$("[data-tedit]").forEach(b => b.addEventListener("click", () => taskForm(tasks.find(t => t.id == b.dataset.tedit))));
   $$("[data-tdel]").forEach(b => b.addEventListener("click", async () => { if (confirm("Delete this task?")) { await api(`/api/tasks/${b.dataset.tdel}`, { method: "DELETE" }); renderExecution(); } }));
   $("#activityTable").innerHTML = `<thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Detail</th></tr></thead><tbody>${act.map(a => `<tr><td>${esc(a.at)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.entity)}</td><td style="white-space:normal">${esc(a.detail)}</td></tr>`).join("")}</tbody>`;
@@ -225,11 +239,13 @@ function taskForm(t = {}) {
 
 /* ---------------------------------------------------------------- data */
 async function renderData() {
+  const my = state.seq;
   const [targets, meta, daily, dq] = await Promise.all([api("/api/targets"), api("/api/meta"), api(`/api/daily?campaign_id=${$("#dailyCampaign").value}`), api("/api/data-quality")]);
+  if (my !== state.seq) return;
   state.meta = meta;
   $("#targetsTable").innerHTML = `<thead><tr><th>Version</th><th>Effective</th><th class="n">People</th><th class="n">Registrations</th><th class="n">Visitors</th><th class="n">Budget</th></tr></thead><tbody>${targets.map(t => `<tr><td>${esc(t.target_version)}</td><td>${esc(t.effective_at)}</td><td class="n">${fmt(t.identified_external_people_goal)}</td><td class="n">${fmt(t.registration_goal)}</td><td class="n">${fmt(t.unique_external_visitors_goal)}</td><td class="n">${inr(t.marketing_budget_inr)}</td></tr>`).join("")}</tbody>`;
   $("#settings").innerHTML = meta.settings.map(s => `<div class="setting"><b>${esc(s.key)}</b><input data-setting="${esc(s.key)}" value="${esc(s.value)}"><span class="note">${esc(s.description)}</span></div>`).join("");
-  $$("[data-setting]").forEach(i => i.addEventListener("change", async () => { await api(`/api/settings/${i.dataset.setting}`, { method: "PUT", body: { value: i.value } }); toast("Assumption saved — projections updated"); }));
+  $$("[data-setting]").forEach(i => i.addEventListener("change", async () => { await track(api(`/api/settings/${i.dataset.setting}`, { method: "PUT", body: { value: i.value } })); toast("Assumption saved — projections updated"); }));
   const R = meta.rules;
   $("#rules").innerHTML = `Cost per expected attendee (CPEA) vs portfolio: <b>Scale</b> ≤ ${R.scale_cpea_ratio}x with lead→registration ≥ 95% of portfolio and no quality flag · <b>Fix</b> ≥ ${R.fix_cpea_ratio}x or any quality flag · <b>Stop/cut</b> ≥ ${R.stop_cpea_ratio}x AND a quality flag · quality flag = cancel or opt-out rate ≥ ${R.quality_flag_ratio}x portfolio, or show-up &lt; 0.8x portfolio · fewer than ${R.min_regs_for_decision} registrations = insufficient data.`;
   const cols = ["impressions", "clicks", "reported_reach", "landing_page_sessions", "registration_starts", "marketing_spend_inr"];
@@ -237,7 +253,7 @@ async function renderData() {
   $$("#dailyTable td[contenteditable]").forEach(td => {
     td.dataset.orig = td.textContent;
     const save = async () => { const v = td.textContent.trim().replace(/[,₹]/g, ""); if (v === td.dataset.orig) return; if (!/^-?\d+$/.test(v)) { toast("Whole number required"); td.textContent = td.dataset.orig; return; }
-      await api(`/api/daily/${encodeURIComponent(td.dataset.aid)}`, { method: "PATCH", body: { [td.dataset.col]: parseInt(v) } }); td.dataset.orig = v; toast("Saved — analytics updated"); };
+      td.dataset.orig = v; await track(api(`/api/daily/${encodeURIComponent(td.dataset.aid)}`, { method: "PATCH", body: { [td.dataset.col]: parseInt(v) } })); toast("Saved — analytics updated"); };
     td.addEventListener("blur", save); td.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); td.blur(); } });
   });
   $$("[data-ddel]").forEach(b => b.addEventListener("click", async () => { if (confirm("Delete this daily record?")) { await api(`/api/daily/${encodeURIComponent(b.dataset.ddel)}`, { method: "DELETE" }); renderData(); } }));
