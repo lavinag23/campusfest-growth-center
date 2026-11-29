@@ -1,0 +1,18 @@
+# One-click deploy on Render: New + > Blueprint > pick this repo.
+services:
+  - type: web
+    name: campusfest-growth-center
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: ANTHROPIC_API_KEY   # or set GEMINI_API_KEY instead (free tier)
+        sync: false
+      - key: DATABASE_URL        # free Postgres from Neon or Supabase, for durable data
+        sync: false
+      - key: ADMIN_TOKEN         # optional: protects Reset / Import
+        sync: false

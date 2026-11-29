@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+data/growth.db
+.pytest_cache/
+strategy/_rendered.html
+node_modules/

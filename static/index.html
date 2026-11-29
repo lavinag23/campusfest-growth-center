@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CampusFest Growth Center</title>
+<link rel="stylesheet" href="/static/styles.css">
+<script src="/static/vendor/chart.umd.min.js"></script>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">CF</div>
+    <div>
+      <div class="title">CampusFest Growth Center</div>
+      <div class="subtitle">Challenge A · Attendee growth command center</div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="campaigns">Campaigns</button>
+    <button data-tab="diagnose">Diagnose &amp; Decide</button>
+    <button data-tab="execution">Execution</button>
+    <button data-tab="data">Data &amp; Assumptions</button>
+  </nav>
+  <div class="asof">
+    <label for="asof">Snapshot (end of day IST)</label>
+    <div class="asof-row">
+      <input type="date" id="asof">
+      <select id="asofPreset" title="Jump to a key date">
+        <option value="">Jump to…</option>
+        <option value="2025-02-15">15 Feb · mid-campaign</option>
+        <option value="2025-03-14">14 Mar · before target revision</option>
+        <option value="2025-03-15">15 Mar · revised plan</option>
+        <option value="2025-04-11">11 Apr · eve of event</option>
+        <option value="2025-04-12">12 Apr · event day 1</option>
+        <option value="2025-04-20">20 Apr · final</option>
+      </select>
+    </div>
+  </div>
+  <button class="chat-toggle" id="chatToggle" title="AI Growth Analyst">✦ AI Analyst</button>
+</header>
+
+<main id="main">
+  <!-- OVERVIEW -->
+  <section class="tab active" id="tab-overview">
+    <div class="kpi-grid" id="kpis"></div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><h3>Growth funnel</h3><select id="funnelCampaign" class="mini"></select></div>
+        <div id="funnel"></div>
+        <p class="note" id="funnelNote"></p>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Registrations vs target pace</h3><span class="pill" id="targetVersion"></span></div>
+        <div class="chart-box"><canvas id="trendChart"></canvas></div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><h3>Projected outcome</h3><span class="pill warn">model estimate</span></div>
+        <div id="projection"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Spend vs budget</h3></div>
+        <div class="chart-box"><canvas id="spendChart"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CAMPAIGNS -->
+  <section class="tab" id="tab-campaigns">
+    <div class="card">
+      <div class="card-h"><h3>Campaign performance &amp; recommendations</h3>
+        <button class="btn" id="newCampaignBtn">+ New campaign</button></div>
+      <div class="table-wrap"><table id="campTable"></table></div>
+      <p class="note">Cost per expected attendee = spend ÷ verified visitors (after the event starts) or spend ÷ (active registrations × assumed show rate) before it. Verdict rules are listed in <a href="#" data-goto="data">Data &amp; Assumptions</a>. Attribution = recorded acquisition source (association, not causal uplift).</p>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-h"><h3>Cost per expected attendee (₹)</h3></div><div class="chart-box"><canvas id="cpaChart"></canvas></div></div>
+      <div class="card"><div class="card-h"><h3>Weekly registrations by campaign</h3></div><div class="chart-box"><canvas id="weeklyChart"></canvas></div></div>
+    </div>
+  </section>
+
+  <!-- DIAGNOSE -->
+  <section class="tab" id="tab-diagnose">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><h3>Bottlenecks &amp; drivers</h3></div>
+        <ul class="findings" id="overallFindings"></ul>
+        <div id="findings"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Where should the next rupee go?</h3><span class="pill warn">assumption-based</span></div>
+        <div class="row">
+          <label>Incremental budget ₹ <input type="number" id="allocAmount" value="30000" step="1000" min="1000"></label>
+          <label>Diminishing returns <input type="number" id="allocSat" value="0.5" step="0.1" min="0" max="3"></label>
+          <button class="btn" id="allocBtn">Simulate</button>
+        </div>
+        <div id="allocOut"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>Decision board — scale / keep / fix / stop</h3></div>
+      <div class="board" id="decisionBoard"></div>
+    </div>
+  </section>
+
+  <!-- EXECUTION -->
+  <section class="tab" id="tab-execution">
+    <div class="card">
+      <div class="card-h"><h3>Tasks &amp; action items</h3>
+        <div class="row">
+          <select id="taskFilterOwner" class="mini"><option value="">All owners</option></select>
+          <select id="taskFilterCampaign" class="mini"><option value="">All campaigns</option></select>
+          <a class="btn ghost" href="/api/export/tasks.csv">Export CSV</a>
+          <button class="btn" id="newTaskBtn">+ New task</button>
+        </div>
+      </div>
+      <div class="kanban" id="kanban"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>Activity log</h3><span class="note">every change made in the app or confirmed from the AI copilot</span></div>
+      <div class="table-wrap short"><table id="activityTable"></table></div>
+    </div>
+  </section>
+
+  <!-- DATA -->
+  <section class="tab" id="tab-data">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><h3>Targets &amp; approved budget</h3><button class="btn" id="newTargetBtn">+ New target version</button></div>
+        <div class="table-wrap"><table id="targetsTable"></table></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Planning assumptions</h3><span class="pill warn">not sourced facts</span></div>
+        <div id="settings"></div>
+        <h4>Decision rules</h4>
+        <div id="rules" class="note"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>Daily marketing records (editable)</h3>
+        <div class="row">
+          <select id="dailyCampaign" class="mini"></select>
+          <button class="btn" id="newDailyBtn">+ Add day</button>
+        </div>
+      </div>
+      <div class="table-wrap tall"><table id="dailyTable"></table></div>
+      <p class="note">Edit a cell and press Enter (or leave the cell) to save. Every analytic in the app recomputes from these rows.</p>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><h3>Data quality &amp; exclusions</h3></div>
+        <div id="dq"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Dataset admin</h3></div>
+        <p>Replace the working data with a workbook in the original RISA format (same sheet names), or restore the original dataset.</p>
+        <div class="row">
+          <input type="file" id="importFile" accept=".xlsx">
+          <button class="btn" id="importBtn">Import workbook</button>
+          <button class="btn danger" id="resetBtn">Reset to original data</button>
+        </div>
+        <p class="note" id="dbInfo"></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- CHAT -->
+<aside class="chat" id="chat">
+  <div class="chat-h">
+    <div><b>✦ Growth Analyst &amp; Copilot</b><div class="note" id="aiProvider"></div></div>
+    <div class="row"><button class="btn ghost mini" id="chatClear">New chat</button><button class="btn ghost mini" id="chatClose">✕</button></div>
+  </div>
+  <div class="chat-body" id="chatBody">
+    <div class="msg bot intro">
+      Ask me about the live campaign data. I query the database for every answer, show the tools I used, and only change things after you confirm.
+      <div class="suggest" id="suggest">
+        <button>How are we tracking against target and what is the biggest gap?</button>
+        <button>Which campaign should we cut and where should that money go?</button>
+        <button>Why did Paid Social underperform? Show the funnel evidence.</button>
+        <button>What was our registration count on 14 March vs the target then?</button>
+        <button>Which college sent the most attendees?</button>
+        <button>Create a task for the top fix you'd recommend.</button>
+      </div>
+    </div>
+  </div>
+  <form class="chat-input" id="chatForm">
+    <textarea id="chatText" rows="2" placeholder="Ask about performance, diagnose a problem, or ask for an action…"></textarea>
+    <button class="btn" type="submit" id="chatSend">Send</button>
+  </form>
+</aside>
+
+<div class="modal" id="modal"><div class="modal-card"><div id="modalBody"></div></div></div>
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
